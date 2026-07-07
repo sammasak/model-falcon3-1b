@@ -1,0 +1,46 @@
+name: Deploy model to Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble site + fetch/chunk model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist/model
+          cp index.html .nojekyll dist/
+          gh release download model-v1 --repo "${{ github.repository }}" --pattern falcon3-1B-q8.gguf --output model.gguf
+          ( cd dist/model
+            split -b 90m -d -a 3 ../../model.gguf chunk-
+            for f in chunk-[0-9]*; do mv "$f" "$f.gguf"; done
+            total=$(stat -c%s ../../model.gguf)
+            chunks=$(ls chunk-*.gguf | sort | sed 's/.*/"&"/' | paste -sd,)
+            sizes=$(ls chunk-*.gguf | sort | xargs -r stat -c%s | paste -sd,)
+            printf '{"chunks":[%s],"sizes":[%s],"bytes":%s}\n' "$chunks" "$sizes" "$total" > manifest.json
+            cat manifest.json )
+          rm model.gguf
+          du -sh dist
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
